@@ -71,6 +71,19 @@ def lister_tous_les_apprenants(db: Session = Depends(get_db_session)):
     requete_sql = select(Apprenant).order_by(Apprenant.id_apprenant.desc())
     return db.exec(requete_sql).all()
 
+
+
+
+
+def normaliser_texte_examen(texte: str) -> str:
+    if not texte:
+        return ""
+    sans_accents = "".join(
+        c for c in unicodedata.normalize("NFD", str(texte))
+        if unicodedata.category(c) != "Mn"
+    )
+    return sans_accents.replace(".", "").strip().upper()
+
 @router.post("/import-bulk", status_code=status.HTTP_201_CREATED)
 def importer_masse_excel(paquet: PaquetImportExcel, db: Session = Depends(get_db_session)):
     if not paquet.apprenants:
@@ -79,6 +92,8 @@ def importer_masse_excel(paquet: PaquetImportExcel, db: Session = Depends(get_db
             detail="⚠️ Le fichier Excel ou le lot transmis ne contient aucune ligne valide."
         )
     
+    examens_bdd = db.exec(select(Examen)).all()
+
     compteur_insertions = 0
     compteur_doublons = 0
     liste_matricules_doublons = []
@@ -98,6 +113,27 @@ def importer_masse_excel(paquet: PaquetImportExcel, db: Session = Depends(get_db
             liste_matricules_doublons.append(im_propre)
             continue 
 
+        valeur_examen_recue = str(élève.examen_id).strip()
+        id_examen_final = None
+
+        if valeur_examen_recue.isdigit():
+            id_examen_final = int(valeur_examen_recue)
+        else:
+            examen_excel_norm = normaliser_texte_examen(valeur_examen_recue)
+            for ex in examens_bdd:
+                code_ex = normaliser_texte_examen(getattr(ex, "code_exam", "") or getattr(ex, "code_examen", ""))
+                nom_ex = normaliser_texte_examen(getattr(ex, "nom_exam", "") or getattr(ex, "nom_examen", "") or getattr(ex, "libelle_examen", ""))
+
+                if examen_excel_norm and (
+                    (code_ex and (examen_excel_norm == code_ex or code_ex in examen_excel_norm or examen_excel_norm in code_ex))
+                    or (nom_ex and (examen_excel_norm == nom_ex or nom_ex in examen_excel_norm or examen_excel_norm in nom_ex))
+                ):
+                    id_examen_final = getattr(ex, "id_examen", None) or getattr(ex, "id", None)
+                    break
+
+        if not id_examen_final:
+            id_examen_final = (getattr(examens_bdd[0], "id_examen", 1) if examens_bdd else 1)
+
         nouvel_apprenant = Apprenant(
             im_apprenant=im_propre,
             nom_apprenant=str(élève.nom_apprenant).strip().upper(), 
@@ -105,7 +141,7 @@ def importer_masse_excel(paquet: PaquetImportExcel, db: Session = Depends(get_db
             date_naiss=str(élève.date_naiss).strip(),
             lieu_naiss=str(élève.lieu_naiss).strip().upper() if élève.lieu_naiss else "INCONNU",
             
-            examen_id=int(élève.examen_id) if str(élève.examen_id).isdigit() else 1,
+            examen_id=int(id_examen_final),
             etablissement_id=int(élève.etablissement_id) if élève.etablissement_id else 1,
             secteur_id=int(élève.secteur_id) if élève.secteur_id else 1,
             filiere_id=int(élève.filiere_id) if élève.filiere_id else 1,
