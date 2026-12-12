@@ -166,3 +166,12 @@ class Matiere(SQLModel, table=True):
     nom_matiere: str = Field(nullable=False)
     coefficient: int = Field(default=1)
     type_epreuve: str = Field(default="Écrite")
+
+class CompteApprenant(SQLModel, table=True):
+    __tablename__ = "comptes_apprenants"
+    id_compte: Optional[int] = Field(default=None, primary_key=True)
+    im_apprenant: str = Field(index=True, unique=True)
+    nom_complet: str
+    email_apprenant: str = Field(index=True, unique=True)
+    cin: Optional[str] = Field(default=None, max_length=20)
+    password_hashed: str

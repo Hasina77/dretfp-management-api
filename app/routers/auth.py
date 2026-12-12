@@ -3,9 +3,11 @@ from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, EmailStr
 from sqlmodel import Session, select
 from app.database.config import get_db_session
-from app.database.models import UtilisateurAdministration, CompteChefTerrain, ChefCentre
+from app.database.models import UtilisateurAdministration, CompteChefTerrain, ChefCentre, CompteApprenant, Apprenant 
 from app.core.security import get_password_hash, verify_password, create_access_token
 from typing import List, Optional
+from datetime import date
+import re
 
 router = APIRouter()
 
@@ -32,6 +34,18 @@ class ChangeAdminPasswordIn(BaseModel):
     email: EmailStr
     ancien_password: str
     nouveau_password: str
+
+class ApprenantRegisterIn(BaseModel):
+    im_apprenant: str
+    nom_apprenant: str
+    email: EmailStr
+    cin: Optional[str] = None
+    password: str
+
+class ApprenantLoginIn(BaseModel):
+    identifiant: str  
+    password: str
+
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 def register_admin(user_in: UserRegister, db: Session = Depends(get_db_session)):
@@ -179,3 +193,97 @@ def modifier_mot_de_passe_admin(data: ChangeAdminPasswordIn, db: Session = Depen
     db.commit()
     
     return {"status": "success", "message": "Mot de passe mis à jour avec succès dans la base centrale."}
+
+
+def calculer_age_depuis_bdd(date_naiss_str: str) -> int:
+    try:
+        txt = str(date_naiss_str).strip().split(" ")[0]
+        if "/" in txt:
+            j, m, a = txt.split("/")
+            dob = date(int(a), int(m), int(j))
+        else:
+            a, m, j = txt.split("-")
+            dob = date(int(a), int(m), int(j))
+        today = date.today()
+        return today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+    except Exception:
+        return 0
+    
+@router.post("/register-apprenant", status_code=status.HTTP_201_CREATED)
+def inscrire_apprenant(data: ApprenantRegisterIn, db: Session = Depends(get_db_session)):
+    im_propre = data.im_apprenant.strip().upper()
+    nom_saisi = data.nom_apprenant.strip().upper()
+
+    candidat = db.exec(select(Apprenant).where(Apprenant.im_apprenant == im_propre)).first()
+    if not candidat:
+        raise HTTPException(
+            status_code=404,
+            detail="❌ Création impossible : Ce numéro matricule (IM) n'existe pas dans la base de données de la DRETFP."
+        )
+
+    nom_bdd = str(candidat.nom_apprenant or "").strip().upper()
+    if nom_saisi not in nom_bdd and nom_bdd not in nom_saisi:
+        raise HTTPException(
+            status_code=400,
+            detail="❌ Création impossible : Le nom saisi ne correspond pas au matricule enregistré."
+        )
+
+    age_candidat = calculer_age_depuis_bdd(candidat.date_naiss)
+    cin_nettoye = re.sub(r"\s+", "", str(data.cin or "")).strip()
+
+    if age_candidat >= 18:
+        if not cin_nettoye:
+            raise HTTPException(
+                status_code=400,
+                detail=f"⚠️ Vous avez {age_candidat} ans (majeur) : votre numéro CIN (12 chiffres) est obligatoire pour créer votre compte."
+            )
+        if not re.match(r"^\d{12}$", cin_nettoye):
+            raise HTTPException(
+                status_code=400,
+                detail="❌ Le numéro CIN doit contenir exactement 12 chiffres (norme Madagascar)."
+            )
+    else:
+        cin_nettoye = None
+
+    if db.exec(select(CompteApprenant).where(CompteApprenant.im_apprenant == im_propre)).first():
+        raise HTTPException(status_code=400, detail="⚠️ Un compte est déjà activé pour ce matricule. Veuillez vous connecter.")
+
+    if db.exec(select(CompteApprenant).where(CompteApprenant.email_apprenant == data.email.strip().lower())).first():
+        raise HTTPException(status_code=400, detail="⚠️ Cette adresse e-mail est déjà utilisée.")
+
+    nouveau_compte = CompteApprenant(
+        im_apprenant=im_propre,
+        nom_complet=f"{candidat.nom_apprenant} {candidat.prenom_apprenant or ''}".strip(),
+        email_apprenant=data.email.strip().lower(),
+        cin=cin_nettoye,
+        password_hashed=get_password_hash(data.password)
+    )
+    db.add(nouveau_compte)
+    db.commit()
+    return {
+        "status": "success",
+        "message": "✅ Compte diplômé créé avec succès ! Vous pouvez maintenant vous connecter et déposer votre demande."
+    }
+
+
+@router.post("/login-apprenant")
+def connecter_apprenant(data: ApprenantLoginIn, db: Session = Depends(get_db_session)):
+    ident = data.identifiant.strip()
+    compte = db.exec(
+        select(CompteApprenant).where(
+            (CompteApprenant.im_apprenant == ident.upper()) |
+            (CompteApprenant.email_apprenant == ident.lower())
+        )
+    ).first()
+
+    if not compte or not verify_password(data.password, compte.password_hashed):
+        raise HTTPException(status_code=401, detail="❌ Matricule/E-mail ou mot de passe incorrect.")
+
+    return {
+        "status": "success",
+        "apprenant": {
+            "im_apprenant": compte.im_apprenant,
+            "nom_complet": compte.nom_complet,
+            "email": compte.email_apprenant
+        }
+    }

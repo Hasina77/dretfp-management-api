@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, status, Depends
+from fastapi import APIRouter, HTTPException, status, Depends, BackgroundTasks
 from sqlmodel import Session, select, text
 from pydantic import BaseModel
 from typing import List, Optional, Any 
@@ -7,6 +7,10 @@ from app.database.config import get_db_session
 from app.database.models import DemandeTitre, Apprenant
 from sqlalchemy import inspect
 import re 
+import smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from app.routers.chefs import SMTP_SERVER, SMTP_PORT, SMTP_USER, SMTP_PASSWORD
 
 router = APIRouter()
 
@@ -425,18 +429,59 @@ def modifier_statut_ou_contenu_demande(id_demande: int, demande_in: DemandeCreat
             detail=f"Erreur serveur d'écriture : {str(e)}"
         )
         
+
+
+def envoyer_email_fin_demande(email_dest: str, nom_complet: str, im: str, type_doc: str):
+    msg = MIMEMultipart()
+    msg['From'] = f"DRETFP Amoron'i Mania <{SMTP_USER}>"
+    msg['To'] = email_dest
+    msg['Subject'] = f"✅ Votre demande ({type_doc}) est prête — DRETFP Amoron'i Mania"
+
+    corps = f"""Bonjour {nom_complet} (Matricule : {im}),
+
+Nous avons le plaisir de vous informer que le traitement et l'édition de votre titre officiel ({type_doc}) sont désormais TERMINÉS.
+
+Vous pouvez vous présenter auprès du bureau de la DRETFP Amoron'i Mania muni(e) de votre pièce d'identité (CIN) et de votre numéro matricule pour le retrait.
+
+Cordialement,
+La Direction Régionale de l'Enseignement Technique et de la Formation Professionnelle (DRETFP) Amoron'i Mania."""
+    
+    msg.attach(MIMEText(corps, 'plain', 'utf-8'))
+
+    try:
+        server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=15)
+        server.starttls()
+        server.login(SMTP_USER, SMTP_PASSWORD)
+        server.send_message(msg)
+        server.quit()
+        print(f"📧 Notification de fin envoyée avec succès à {email_dest} ({im})")
+    except Exception as e:
+        print(f"⚠️ Erreur SMTP notification diplômé ({email_dest}) : {e}")
+
+
 @router.put("/changer-statut-diplome/{id_demande}", status_code=status.HTTP_200_OK)
-def changer_statut_exclusif_diplome(id_demande: int, statut_cible: str, db: Session = Depends(get_db_session)):
+def changer_statut_exclusif_diplome(
+    id_demande: int,
+    statut_cible: str,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db_session)
+):
     try:
         statut_propre = str(statut_cible).strip().upper()
         
-        verif_query = text("SELECT im_apprenant FROM demandes_titres WHERE id_demande = :id_dem")
+        verif_query = text("""
+            SELECT im_apprenant, type_document, nom_complet 
+            FROM demandes_titres 
+            WHERE id_demande = :id_dem
+        """)
         existe = db.execute(verif_query, {"id_dem": id_demande}).first()
         
         if not existe:
             raise HTTPException(status_code=404, detail="⚠️ Demande introuvable dans MySQL.")
             
-        im_candidat = existe[0]
+        im_candidat = str(existe[0]).strip().upper()
+        type_doc = str(existe[1] or "Titre / Diplôme").strip()
+        nom_demande = str(existe[2] or "").strip()
 
         maj_query = text("""
             UPDATE demandes_titres 
@@ -456,6 +501,29 @@ def changer_statut_exclusif_diplome(id_demande: int, statut_cible: str, db: Sess
             print(f"⚠️ Ignoré : Synchronisation progression apprenant : {app_err}")
 
         db.commit()
+
+        if statut_propre in ["TERMINER", "TERMINÉ"]:
+            try:
+                compte_query = text("""
+                    SELECT email_apprenant, nom_complet 
+                    FROM comptes_apprenants 
+                    WHERE im_apprenant = :im
+                """)
+                compte_etudiant = db.execute(compte_query, {"im": im_candidat}).first()
+                
+                if compte_etudiant and compte_etudiant[0]:
+                    email_dest = str(compte_etudiant[0]).strip()
+                    nom_final = str(compte_etudiant[1] or nom_demande or im_candidat).strip()
+                    background_tasks.add_task(
+                        envoyer_email_fin_demande,
+                        email_dest,
+                        nom_final,
+                        im_candidat,
+                        type_doc
+                    )
+            except Exception as mail_lookup_err:
+                print(f"⚠️ Recherche e-mail compte apprenant ignorée : {mail_lookup_err}")
+
         return {"status": "success", "message": f"Statut basculé vers {statut_propre} avec succès !"}
 
     except HTTPException:
@@ -467,5 +535,6 @@ def changer_statut_exclusif_diplome(id_demande: int, statut_cible: str, db: Sess
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erreur d'écriture MySQL : {str(e)}"
         )
+
 
 
