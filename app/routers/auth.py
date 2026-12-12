@@ -6,8 +6,13 @@ from app.database.config import get_db_session
 from app.database.models import UtilisateurAdministration, CompteChefTerrain, ChefCentre, CompteApprenant, Apprenant 
 from app.core.security import get_password_hash, verify_password, create_access_token
 from typing import List, Optional
-from datetime import date
+from datetime import date, datetime, timedelta
 import re
+import random
+import smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from app.routers.chefs import SMTP_SERVER, SMTP_PORT, SMTP_USER, SMTP_PASSWORD
 
 router = APIRouter()
 
@@ -45,6 +50,18 @@ class ApprenantRegisterIn(BaseModel):
 class ApprenantLoginIn(BaseModel):
     identifiant: str  
     password: str
+
+CODES_REINITIALISATION = {}
+
+class DemandeResetCodeIn(BaseModel):
+    email: EmailStr
+    type_compte: str 
+
+class ConfirmerResetPasswordIn(BaseModel):
+    email: EmailStr
+    type_compte: str  
+    code: str
+    nouveau_password: str
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
@@ -287,3 +304,95 @@ def connecter_apprenant(data: ApprenantLoginIn, db: Session = Depends(get_db_ses
             "email": compte.email_apprenant
         }
     }
+
+
+
+@router.post("/demander-code-reset", status_code=status.HTTP_200_OK)
+def demander_code_reinitialisation(data: DemandeResetCodeIn, db: Session = Depends(get_db_session)):
+    email_propre = data.email.strip().lower()
+    type_c = data.type_compte.strip().lower()
+
+    if type_c == "chef":
+        compte = db.exec(select(CompteChefTerrain).where(CompteChefTerrain.email_liaison == email_propre)).first()
+        nom_dest = compte.username_officiel if compte else ""
+    elif type_c == "apprenant":
+        compte = db.exec(select(CompteApprenant).where(CompteApprenant.email_apprenant == email_propre)).first()
+        nom_dest = compte.nom_complet if compte else ""
+    else:
+        raise HTTPException(status_code=400, detail="Type de compte invalide.")
+
+    if not compte:
+        raise HTTPException(
+            status_code=404,
+            detail="❌ Aucun compte activé n'est associé à cette adresse e-mail."
+        )
+
+    code_otp = str(random.randint(100000, 999999))
+    CODES_REINITIALISATION[f"{type_c}:{email_propre}"] = {
+        "code": code_otp,
+        "expire": datetime.utcnow() + timedelta(minutes=15)
+    }
+
+    msg = MIMEMultipart()
+    msg['From'] = f"DRETFP Amoron'i Mania <{SMTP_USER}>"
+    msg['To'] = email_propre
+    msg['Subject'] = "Code de réinitialisation de mot de passe — DRETFP"
+
+    corps = f"""Bonjour {nom_dest},
+
+Vous avez demandé la réinitialisation de votre mot de passe sur le portail de la DRETFP Amoron'i Mania.
+
+Voici votre code de vérification (valable 15 minutes) :
+👉 {code_otp}
+
+Si vous n'êtes pas à l'origine de cette demande, ignorez simplement ce message.
+
+Cordialement,
+La Direction Régionale (DRETFP) Amoron'i Mania."""
+    msg.attach(MIMEText(corps, 'plain', 'utf-8'))
+
+    try:
+        server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=15)
+        server.starttls()
+        server.login(SMTP_USER, SMTP_PASSWORD)
+        server.send_message(msg)
+        server.quit()
+        return {"status": "success", "message": f"✅ Un code de vérification à 6 chiffres a été envoyé à {email_propre}."}
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Erreur d'envoi d'e-mail : {str(e)}")
+
+
+@router.post("/confirmer-reset-password", status_code=status.HTTP_200_OK)
+def confirmer_reinitialisation_mot_de_passe(data: ConfirmerResetPasswordIn, db: Session = Depends(get_db_session)):
+    email_propre = data.email.strip().lower()
+    type_c = data.type_compte.strip().lower()
+    cle = f"{type_c}:{email_propre}"
+
+    if len(data.nouveau_password) < 6:
+        raise HTTPException(status_code=400, detail="Le nouveau mot de passe doit contenir au moins 6 caractères.")
+
+    entree_otp = CODES_REINITIALISATION.get(cle)
+    if not entree_otp:
+        raise HTTPException(status_code=400, detail="❌ Aucune demande de code en cours pour cet e-mail.")
+
+    if datetime.utcnow() > entree_otp["expire"]:
+        del CODES_REINITIALISATION[cle]
+        raise HTTPException(status_code=400, detail="⚠️ Ce code a expiré (15 min dépassées). Demandez un nouveau code.")
+
+    if entree_otp["code"] != data.code.strip():
+        raise HTTPException(status_code=400, detail="❌ Code de vérification incorrect.")
+
+    if type_c == "chef":
+        compte = db.exec(select(CompteChefTerrain).where(CompteChefTerrain.email_liaison == email_propre)).first()
+    else:
+        compte = db.exec(select(CompteApprenant).where(CompteApprenant.email_apprenant == email_propre)).first()
+
+    if not compte:
+        raise HTTPException(status_code=404, detail="Compte introuvable.")
+
+    compte.password_hashed = get_password_hash(data.nouveau_password)
+    db.add(compte)
+    db.commit()
+
+    del CODES_REINITIALISATION[cle]
+    return {"status": "success", "message": "✅ Mot de passe mis à jour avec succès ! Vous pouvez maintenant vous connecter."}

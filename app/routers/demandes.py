@@ -288,6 +288,33 @@ def recevoir_demande_depuis_portail_public(demande_in: DemandeTransfertIn, db: S
             detail="❌ Rejet : Les renseignements fournis (Nom et Matricule) ne correspondent à aucun profil valide."
         )
 
+    id_app_bdd = profil_dict.get("id_apprenant") or profil_dict.get("id")
+    a_des_notes = False
+
+    for table_notes in ["notes_examens", "notes", "resultats_examens"]:
+        try:
+            verif_notes = db.execute(
+                text(f"SELECT COUNT(*) FROM {table_notes} WHERE apprenant_id = :id_app OR im_apprenant = :im"),
+                {"id_app": id_app_bdd, "im": im_propre}
+            ).scalar()
+            if verif_notes and int(verif_notes) > 0:
+                a_des_notes = True
+                break
+        except Exception:
+            continue
+
+    if not a_des_notes:
+        mention_bdd = str(profil_dict.get("mention") or "").strip().upper()
+        moyenne_bdd = profil_dict.get("moyenne")
+        if (mention_bdd and mention_bdd not in ["", "NONE", "EN_ATTENTE", "AJOURNE", "AJOURNÉ"]) or (moyenne_bdd is not None and float(moyenne_bdd) > 0):
+            a_des_notes = True
+
+    if not a_des_notes:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="❌ Demande impossible : Vos notes d'examen ne sont pas encore enregistrées ou publiées par la DRETFP."
+        )   
+
     type_propre = str(demande_in.type_document).strip().upper()
     verif_query = text("SELECT id_demande FROM demandes_titres WHERE im_apprenant = :im AND type_document = :type_doc")
     existe = db.execute(verif_query, {"im": im_propre, "type_doc": type_propre}).first()
