@@ -44,6 +44,17 @@ def lister_toutes_les_demandes_de_titres(db: Session = Depends(get_db_session)):
         
         query_brute = text(f"SELECT {champs_sql} FROM demandes_titres {ordre_tri}")
         resultat = db.execute(query_brute).mappings().all()
+
+        session_val = d_dict.get("session") or d_dict.get("session_examen")
+        if not session_val and im_courant:
+            app_row = db.execute(
+                text("SELECT session FROM apprenants WHERE im_apprenant = :im"),
+                {"im": im_courant}
+            ).first()
+            if app_row and app_row[0]:
+                session_val = app_row[0]
+
+        d_dict["session"] = session_val or 2026
         
         return [dict(row) for row in resultat]
         
