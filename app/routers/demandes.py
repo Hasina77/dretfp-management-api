@@ -240,11 +240,7 @@ def recevoir_demande_depuis_portail_public(demande_in: DemandeTransfertIn, db: S
             detail="❌ Rejet : Le format du numéro matricule est invalide. Structure exigée : XXX-0000-XXX (4 chiffres au milieu)."
         )
 
-    query_apprenant = text("""
-        SELECT etablissement_id, nom_apprenant, prenom_apprenant 
-        FROM apprenants 
-        WHERE im_apprenant = :im
-    """)
+    query_apprenant = text("SELECT * FROM apprenants WHERE im_apprenant = :im")
     apprenant_profil = db.execute(query_apprenant, {"im": im_propre}).first()
     if not apprenant_profil:
         raise HTTPException(
@@ -252,15 +248,16 @@ def recevoir_demande_depuis_portail_public(demande_in: DemandeTransfertIn, db: S
             detail=f"❌ Rejet : Le numéro matricule '{im_propre}' n'existe pas dans le registre officiel des diplômés."
         )
 
-    try:
-        profil_dict = apprenant_profil._asdict()
-        id_etablissement_candidat = profil_dict.get("etablissement_id")
-        nom_reel_bdd = str(profil_dict.get("nom_apprenant", "")).strip().upper()
-        prenom_eleve_brut = str(profil_dict.get("prenom_apprenant", "")).strip()
-    except Exception:
-        id_etablissement_candidat = apprenant_profil[0]
-        nom_reel_bdd = str(apprenant_profil[1]).strip().upper()
-        prenom_eleve_brut = str(apprenant_profil[2]).strip() if apprenant_profil[2] else ""
+    profil_dict = apprenant_profil._asdict()
+    id_etablissement_candidat = profil_dict.get("etablissement_id") or profil_dict.get("id_etablissement")
+    nom_reel_bdd = str(profil_dict.get("nom_apprenant") or profil_dict.get("nom") or "").strip().upper()
+    prenom_eleve_brut = str(profil_dict.get("prenom_apprenant") or profil_dict.get("prenom") or "").strip()
+    session_officielle = (
+        profil_dict.get("session")
+        or profil_dict.get("session_examen")
+        or demande_in.session
+        or 2026
+    )
 
     if nom_saisi not in nom_reel_bdd and nom_reel_bdd not in nom_saisi:
         raise HTTPException(
@@ -284,32 +281,34 @@ def recevoir_demande_depuis_portail_public(demande_in: DemandeTransfertIn, db: S
     nom_vrai_centre = None
     if id_etablissement_candidat:
         try:
-            query_etab = text("""
-                SELECT nom_etablissement 
-                FROM etablissements 
-                WHERE id_etablissement = :id_etab
-            """)
-            etab_db = db.execute(query_etab, {"id_etab": id_etablissement_candidat}).first()
-            if etab_db:
-                try:
-                    nom_vrai_centre = str(etab_db._asdict().get("nom_etablissement")).strip().upper()
-                except Exception:
-                    nom_vrai_centre = str(etab_db[0]).strip().upper()
+            tous_etabs = db.execute(text("SELECT * FROM etablissements")).fetchall()
+            for row_etab in tous_etabs:
+                d_etab = row_etab._asdict()
+                id_courant = d_etab.get("id_etablissement") or d_etab.get("id") or d_etab.get("id_centre")
+                if str(id_courant).strip() == str(id_etablissement_candidat).strip():
+                    nom_vrai_centre = str(
+                        d_etab.get("nom_etablissement") or d_etab.get("nom") or d_etab.get("libelle") or ""
+                    ).strip().upper()
+                    break
         except Exception as etab_err:
             print(f"⚠️ Erreur recherche établissement : {etab_err}")
 
     if not nom_vrai_centre:
-        nom_vrai_centre = "CENTRE REGIONAL DRETFP"
+        centre_form = str(getattr(demande_in, "centre_examen", "") or "").strip().upper()
+        nom_vrai_centre = centre_form if centre_form else "CENTRE REGIONAL DRETFP"
 
     try:
         import sqlalchemy
         inspecteur = sqlalchemy.inspect(db.bind)
         colonnes_reelles = [col["name"].lower().strip() for col in inspecteur.get_columns("demandes_titres")]
         
+        session_int = int(session_officielle)
         valeurs_possibles = {
             "im_apprenant": im_propre,
             "nom_complet": nom_complet_calcule,
-            "session": int(demande_in.session) if demande_in.session else 2026,
+            "session": session_int,
+            "session_examen": session_int,
+            "annee_session": session_int,
             "type_document": type_propre,
             "centre_examen": nom_vrai_centre,
             "statut": "EN_ATTENTE",
