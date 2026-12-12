@@ -36,35 +36,47 @@ def lister_toutes_les_demandes_de_titres(db: Session = Depends(get_db_session)):
         resultats_colonnes = db.execute(inspect_query).all()
         colonnes_existantes = [col[0] for col in resultats_colonnes]
 
-        champs_souhaites = ["id_demande", "im_apprenant", "nom_complet", "session", "type_document", "statut", "centre_examen", "date_depot"]
+        champs_souhaites = [
+            "id_demande",
+            "im_apprenant",
+            "nom_complet",
+            "session",
+            "type_document",
+            "statut",
+            "centre_examen",
+            "date_depot"
+        ]
         champs_valides = [c for c in champs_souhaites if c in colonnes_existantes]
-        
+
         champs_sql = ", ".join(champs_valides)
         ordre_tri = "ORDER BY id_demande DESC" if "id_demande" in colonnes_existantes else ""
-        
+
         query_brute = text(f"SELECT {champs_sql} FROM demandes_titres {ordre_tri}")
         resultat = db.execute(query_brute).mappings().all()
 
-        session_val = d_dict.get("session") or d_dict.get("session_examen")
-        if not session_val and im_courant:
-            app_row = db.execute(
-                text("SELECT session FROM apprenants WHERE im_apprenant = :im"),
-                {"im": im_courant}
-            ).first()
-            if app_row and app_row[0]:
-                session_val = app_row[0]
+        sessions_par_im = {}
+        try:
+            rows_app = db.execute(text("SELECT im_apprenant, session FROM apprenants")).all()
+            for r_app in rows_app:
+                if r_app[0] and r_app[1]:
+                    sessions_par_im[str(r_app[0]).strip().upper()] = r_app[1]
+        except Exception:
+            pass
 
-        d_dict["session"] = session_val or 2026
-        
-        return [dict(row) for row in resultat]
-        
+        liste_finale = []
+        for row in resultat:
+            d_dict = dict(row)
+            im_courant = str(d_dict.get("im_apprenant") or "").strip().upper()
+            session_val = d_dict.get("session") or sessions_par_im.get(im_courant) or 2026
+            d_dict["session"] = session_val
+            liste_finale.append(d_dict)
+
+        return liste_finale
+
     except Exception as e:
-        print(f"❌ Erreur lecture catalogue : {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"⚠️ Erreur de chargement du registre MySQL : {str(e)}"
-        )
-    
+        print(f"❌ Erreur lors du chargement des demandes : {e}")
+        raise HTTPException(status_code=500, detail=f"Erreur lecture demandes : {str(e)}")
+ 
 @router.post("/creer", status_code=status.HTTP_201_CREATED)
 def creer_nouvelle_demande_administrative(demande_in: DemandeCreate, db: Session = Depends(get_db_session)):
     
