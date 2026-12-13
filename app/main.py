@@ -1,7 +1,7 @@
 import os
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from sqlmodel import Session, select
+from sqlmodel import Session, select, text
 from contextlib import asynccontextmanager
 from pydantic import BaseModel
 from typing import Optional
@@ -114,7 +114,6 @@ def update_chef_centre(id_chefcentre: int, data: ChefCentreUpdate, db: Session =
 @app.get("/api/documents/notifications-attente", tags=["Documents"])
 def verifier_notifications_documents(db: Session = Depends(get_db_session)):
     docs = db.exec(select(DocumentCentre)).all()
-    # Regroupe le nombre de documents par établissement
     compteur_par_etab = {}
     for d in docs:
         compteur_par_etab[d.id_etablissement] = compteur_par_etab.get(d.id_etablissement, 0) + 1
@@ -129,3 +128,12 @@ def lister_documents_par_centre(id_etablissement: int, db: Session = Depends(get
         DocumentCentre.id_etablissement == id_etablissement
     ).order_by(DocumentCentre.date_envoi.desc())
     return db.exec(statement).all()
+
+@app.get("/api/matieres/liste")
+def lister_toutes_les_matieres(db: Session = Depends(get_db_session)):
+    try:
+        rows = db.execute(text("SELECT * FROM matieres")).mappings().all()
+        return [dict(r) for r in rows]
+    except Exception as e:
+        print(f"⚠️ Erreur lecture table matieres : {e}")
+        return []    

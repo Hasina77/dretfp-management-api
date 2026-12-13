@@ -462,14 +462,12 @@ def transmettre_dossiers_saisie_manuelle(data: TransmissionLotDossiersIn, db: Se
 
         ligne_note = {
             "Matricule (IM)": c.im_apprenant,
-            "Nom & Prénoms": f"{c.nom_apprenant} {c.prenom_apprenant}".strip(),
+            "Nom": c.nom_apprenant,
+            "Prénoms": c.prenom_apprenant,
             "Examen": c.examen_nom,
-            "Session": c.session,
         }
         for matiere, note_val in c.notes.items():
             ligne_note[matiere] = note_val
-        ligne_note["Moyenne Générale"] = c.moyenne
-        ligne_note["Mention"] = c.mention
         lignes_notes.append(ligne_note)
 
     try:
