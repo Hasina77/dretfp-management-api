@@ -10,6 +10,7 @@ from datetime import datetime
 from fastapi import UploadFile, File, Form
 from app.database.models import DocumentCentre
 from fastapi.responses import FileResponse
+import pandas as pd
 
 router = APIRouter()
 
@@ -49,6 +50,26 @@ class ChefCentreUpdateIn(BaseModel):
 class DeconnexionChefIn(BaseModel):
     username: Optional[str] = ""
     id_etablissement: Optional[int] = None
+
+class CandidatEtNotesIn(BaseModel):
+    im_apprenant: str
+    nom_apprenant: str
+    prenom_apprenant: str
+    date_naiss: str
+    lieu_naiss: str
+    examen_nom: str
+    secteur_nom: str
+    filiere_nom: str
+    metier_nom: str
+    session: int
+    notes: dict  
+    moyenne: float
+    mention: str
+
+class TransmissionLotDossiersIn(BaseModel):
+    id_etablissement: int
+    chef_username: str
+    candidats: List[CandidatEtNotesIn]
 
 
 @router.post("/enregistrer", response_model=ChefCentreResponse, status_code=status.HTTP_201_CREATED)
@@ -410,3 +431,79 @@ def deconnecter_chef_centre(data: DeconnexionChefIn, db: Session = Depends(get_d
         db.commit()
 
     return {"status": "success", "message": "Statut hors-ligne enregistré."}
+
+
+@router.post("/transmettre-dossiers-saisie", status_code=status.HTTP_201_CREATED)
+def transmettre_dossiers_saisie_manuelle(data: TransmissionLotDossiersIn, db: Session = Depends(get_db_session)):
+    if not data.candidats:
+        raise HTTPException(status_code=400, detail="⚠️ Aucun candidat à transmettre.")
+
+    etab = db.get(Etablissement, data.id_etablissement)
+    nom_etab = (etab.nom_etablissement if etab else f"Centre_{data.id_etablissement}").replace(" ", "_")
+    horodatage = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    lignes_apprenants = []
+    lignes_notes = []
+
+    for c in data.candidats:
+        lignes_apprenants.append({
+            "Matricule (IM)": c.im_apprenant,
+            "Nom": c.nom_apprenant,
+            "Prénoms": c.prenom_apprenant,
+            "Date de Naissance": c.date_naiss,
+            "Lieu de Naissance": c.lieu_naiss,
+            "Examen": c.examen_nom,
+            "Secteur": c.secteur_nom,
+            "Filière": c.filiere_nom,
+            "Métier": c.metier_nom,
+            "Session": c.session,
+            "Centre": nom_etab.replace("_", " "),
+        })
+
+        ligne_note = {
+            "Matricule (IM)": c.im_apprenant,
+            "Nom & Prénoms": f"{c.nom_apprenant} {c.prenom_apprenant}".strip(),
+            "Examen": c.examen_nom,
+            "Session": c.session,
+        }
+        for matiere, note_val in c.notes.items():
+            ligne_note[matiere] = note_val
+        ligne_note["Moyenne Générale"] = c.moyenne
+        ligne_note["Mention"] = c.mention
+        lignes_notes.append(ligne_note)
+
+    try:
+        nom_fichier_app = f"Liste_Apprenants_{nom_etab}_{horodatage}.xlsx"
+        chemin_app = os.path.join(UPLOAD_DIR, f"{data.id_etablissement}_{nom_fichier_app}")
+        pd.DataFrame(lignes_apprenants).to_excel(chemin_app, index=False)
+
+        nom_fichier_notes = f"Fiche_Notes_{nom_etab}_{horodatage}.xlsx"
+        chemin_notes = os.path.join(UPLOAD_DIR, f"{data.id_etablissement}_{nom_fichier_notes}")
+        pd.DataFrame(lignes_notes).to_excel(chemin_notes, index=False)
+
+        doc_app = DocumentCentre(
+            id_etablissement=data.id_etablissement,
+            chef_username=data.chef_username,
+            nom_fichier=nom_fichier_app,
+            type_fichier="XLSX",
+            chemin_stockage=f"/uploads/documents_centres/{data.id_etablissement}_{nom_fichier_app}"
+        )
+        doc_notes = DocumentCentre(
+            id_etablissement=data.id_etablissement,
+            chef_username=data.chef_username,
+            nom_fichier=nom_fichier_notes,
+            type_fichier="XLSX",
+            chemin_stockage=f"/uploads/documents_centres/{data.id_etablissement}_{nom_fichier_notes}"
+        )
+
+        db.add(doc_app)
+        db.add(doc_notes)
+        db.commit()
+
+        return {
+            "status": "success",
+            "message": f"✅ 2 dossiers officiels générés ({nom_fichier_app} et {nom_fichier_notes}) et transmis à l'Administration DRETFP !"
+        }
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Erreur lors de la création des dossiers Excel : {str(e)}")
