@@ -11,6 +11,7 @@ import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from app.routers.chefs import SMTP_SERVER, SMTP_PORT, SMTP_USER, SMTP_PASSWORD
+import time
 
 router = APIRouter()
 
@@ -95,15 +96,42 @@ def creer_nouvelle_demande_administrative(demande_in: DemandeCreate, db: Session
     nom_propre = str(demande_in.nom_complet).strip().upper()
     centre_propre = str(demande_in.centre_examen).strip().upper() if demande_in.centre_examen else "CENTRE REGIONAL"
 
+    def famille_document(doc_str: str) -> str:
+        txt = str(doc_str or "").upper().replace("_", " ").replace("É", "E").replace("Ô", "O").strip()
+        if "ATTESTATION" in txt:
+            return "ATTESTATION"
+        if "RELEVE" in txt or "NOTE" in txt:
+            return "RELEVE"
+        if "DIPLOME" in txt:
+            return "DIPLOME"
+        return txt
+
     try:
-        verif_query = text("SELECT id_demande FROM demandes_titres WHERE im_apprenant = :im AND type_document = :type_doc")
-        existe = db.execute(verif_query, {"im": im_propre, "type_doc": type_propre}).first()
-        
-        if existe:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"⚠️ Un dossier de type {type_propre} existe déjà pour ce candidat."
-            )
+        famille_cible = famille_document(type_propre)
+
+        row_app_tr = db.execute(
+            text("SELECT titres_retires FROM apprenants WHERE im_apprenant = :im"),
+            {"im": im_propre}
+        ).first()
+        if row_app_tr and row_app_tr[0]:
+            deja_retires = [x.strip().upper() for x in str(row_app_tr[0]).split(",") if x.strip()]
+            if famille_cible in deja_retires:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"⛔ Demande bloquée : Ce candidat ({im_propre}) a déjà retiré son document ({famille_cible})."
+                )
+
+        demandes_existantes = db.execute(
+            text("SELECT type_document FROM demandes_titres WHERE im_apprenant = :im"),
+            {"im": im_propre}
+        ).all()
+
+        for row_dem in demandes_existantes:
+            if famille_document(row_dem[0]) == famille_cible:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"⚠️ Un dossier de type {famille_cible} existe déjà pour ce candidat ({im_propre})."
+                )
     except HTTPException:
         raise
     except Exception as e:
@@ -162,7 +190,7 @@ def creer_nouvelle_demande_administrative(demande_in: DemandeCreate, db: Session
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erreur d'écriture BDD : {str(e)}"
         )
-    
+
 @router.put("/envoyer-au-traitement/{id_demande}", status_code=status.HTTP_200_OK)
 def envoyer_au_traitement_regional(id_demande: int, db: Session = Depends(get_db_session)):
     demande = db.get(DemandeTitre, id_demande)
@@ -191,19 +219,19 @@ def finaliser_signature_titre(id_demande: int, db: Session = Depends(get_db_sess
 
 @router.delete("/supprimer/{id_demande}", status_code=status.HTTP_200_OK)
 def supprimer_demande_titre(id_demande: int, db: Session = Depends(get_db_session)):
-    demande = db.get(DemandeTitre, id_demande)
-    if not demande:
+    verif = db.execute(
+        text("SELECT id_demande FROM demandes_titres WHERE id_demande = :id_dem"),
+        {"id_dem": id_demande}
+    ).first()
+    if not verif:
         raise HTTPException(status_code=404, detail="Demande introuvable.")
-    
-    if demande.statut == "EN_ATTENTE":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, 
-            detail="⚠️ Action refusée : Impossible de supprimer une demande qui n'a pas encore été traitée."
-        )
-        
-    db.delete(demande)
+
+    db.execute(
+        text("DELETE FROM demandes_titres WHERE id_demande = :id_dem"),
+        {"id_dem": id_demande}
+    )
     db.commit()
-    return {"status": "success", "message": "Demande supprimée définitivement de la base !"}
+    return {"status": "success", "message": "Demande supprimée avec succès."}
 
 
 @router.put("/annuler/{id_demande}", status_code=status.HTTP_200_OK)
@@ -332,14 +360,38 @@ def recevoir_demande_depuis_portail_public(demande_in: DemandeTransfertIn, db: S
         )   
 
     type_propre = str(demande_in.type_document).strip().upper()
-    verif_query = text("SELECT id_demande FROM demandes_titres WHERE im_apprenant = :im AND type_document = :type_doc")
-    existe = db.execute(verif_query, {"im": im_propre, "type_doc": type_propre}).first()
-    
-    if existe:
+
+    def famille_document(doc_str: str) -> str:
+        txt = str(doc_str or "").upper().replace("_", " ").replace("É", "E").replace("Ô", "O").strip()
+        if "ATTESTATION" in txt:
+            return "ATTESTATION"
+        if "RELEVE" in txt or "NOTE" in txt:
+            return "RELEVE"
+        if "DIPLOME" in txt:
+            return "DIPLOME"
+        return txt
+
+    famille_cible = famille_document(type_propre)
+
+    titres_deja_retires = str(profil_dict.get("titres_retires") or "").upper()
+    liste_retires = [x.strip() for x in titres_deja_retires.split(",") if x.strip()]
+    if famille_cible in liste_retires:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="⚠️ Une demande en ligne pour ce titre est déjà enregistrée et en cours d'instruction."
+            detail=f"⛔ Demande refusée : Vous avez déjà retiré votre {famille_cible} auprès de la DRETFP."
         )
+
+    demandes_existantes = db.execute(
+        text("SELECT type_document FROM demandes_titres WHERE im_apprenant = :im"),
+        {"im": im_propre}
+    ).all()
+
+    for row_dem in demandes_existantes:
+        if famille_document(row_dem[0]) == famille_cible:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"⚠️ Une demande de {famille_cible} est déjà enregistrée pour ce matricule ({im_propre})."
+            )
 
     prenom_part = f" {prenom_eleve_brut}" if prenom_eleve_brut else ""
     nom_complet_calcule = f"{nom_reel_bdd}{prenom_part}".strip().upper()
@@ -513,15 +565,21 @@ La Direction Régionale de l'Enseignement Technique et de la Formation Professio
     
     msg.attach(MIMEText(corps, 'plain', 'utf-8'))
 
-    try:
-        server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=15)
-        server.starttls()
-        server.login(SMTP_USER, SMTP_PASSWORD)
-        server.send_message(msg)
-        server.quit()
-        print(f"📧 Notification de fin envoyée avec succès à {email_dest} ({im})")
-    except Exception as e:
-        print(f"⚠️ Erreur SMTP notification diplômé ({email_dest}) : {e}")
+    for tentative in range(1, 3):
+        try:
+            server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=20)
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+            server.login(SMTP_USER, SMTP_PASSWORD)
+            server.send_message(msg)
+            server.quit()
+            print(f"📧 Notification de fin envoyée avec succès à {email_dest} ({im})")
+            return
+        except Exception as e:
+            print(f"⚠️ Tentative {tentative}/2 SMTP ({email_dest}) : {e}")
+            time.sleep(2)
+
 
 
 @router.put("/changer-statut-diplome/{id_demande}", status_code=status.HTTP_200_OK)
@@ -565,6 +623,32 @@ def changer_statut_exclusif_diplome(
         except Exception as app_err:
             print(f"⚠️ Ignoré : Synchronisation progression apprenant : {app_err}")
 
+        if statut_propre in ["RETIRE", "RETIRÉ"]:
+            try:
+                row_retires = db.execute(
+                    text("SELECT titres_retires FROM apprenants WHERE im_apprenant = :im"),
+                    {"im": im_candidat}
+                ).first()
+                actuels = str(row_retires[0] or "") if row_retires else ""
+
+                doc_norm = type_doc.upper().replace("_", " ").replace("É", "E").replace("Ô", "O")
+                cle_doc = (
+                    "ATTESTATION"
+                    if "ATTESTATION" in doc_norm
+                    else ("RELEVE" if ("RELEVE" in doc_norm or "NOTE" in doc_norm) else "DIPLOME")
+                )
+
+                liste_retires = [x.strip() for x in actuels.split(",") if x.strip()]
+                if cle_doc not in liste_retires:
+                    liste_retires.append(cle_doc)
+
+                db.execute(
+                    text("UPDATE apprenants SET titres_retires = :tr, progression = 'RETIRE' WHERE im_apprenant = :im"),
+                    {"tr": ",".join(liste_retires), "im": im_candidat}
+                )
+            except Exception as err_tr:
+                print(f"⚠️ Erreur mise à jour titres_retires : {err_tr}")
+
         db.commit()
 
         if statut_propre in ["TERMINER", "TERMINÉ"]:
@@ -602,12 +686,6 @@ def changer_statut_exclusif_diplome(
         )
 
 
-@router.delete("/supprimer/{id_demande}", status_code=status.HTTP_200_OK)
-def supprimer_demande_titre(id_demande: int, db: Session = Depends(get_db_session)):
-    verif = db.execute(text("SELECT id_demande FROM demandes_titres WHERE id_demande = :id_dem"), {"id_dem": id_demande}).first()
-    if not verif:
-        raise HTTPException(status_code=404, detail="Demande introuvable.")
-    db.execute(text("DELETE FROM demandes_titres WHERE id_demande = :id_dem"), {"id_dem": id_demande})
-    db.commit()
-    return {"status": "success", "message": "Demande supprimée avec succès."}
+
+
 

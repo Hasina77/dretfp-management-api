@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException, status, Depends
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, EmailStr
-from sqlmodel import Session, select
+from sqlmodel import Session, select, text
 from app.database.config import get_db_session
 from app.database.models import UtilisateurAdministration, CompteChefTerrain, ChefCentre, CompteApprenant, Apprenant 
 from app.core.security import get_password_hash, verify_password, create_access_token
@@ -296,14 +296,28 @@ def connecter_apprenant(data: ApprenantLoginIn, db: Session = Depends(get_db_ses
     if not compte or not verify_password(data.password, compte.password_hashed):
         raise HTTPException(status_code=401, detail="❌ Matricule/E-mail ou mot de passe incorrect.")
 
+    titres_retires = ""
+    try:
+        row_app = db.execute(
+            text("SELECT titres_retires FROM apprenants WHERE im_apprenant = :im"),
+            {"im": compte.im_apprenant}
+        ).first()
+        if row_app and row_app[0]:
+            titres_retires = str(row_app[0]).strip()
+    except Exception:
+        pass
+
     return {
         "status": "success",
         "apprenant": {
             "im_apprenant": compte.im_apprenant,
             "nom_complet": compte.nom_complet,
-            "email": compte.email_apprenant
+            "email": compte.email_apprenant,
+            "cin": getattr(compte, "cin", None),
+            "titres_retires": titres_retires
         }
     }
+
 
 
 
