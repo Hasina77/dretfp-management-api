@@ -18,7 +18,8 @@ class Apprenant(SQLModel, table=True):
     metier_id: str  
     session: int  
     mention: Optional[str] = Field(default=None)   
-    progression: str = Field(default="AUCUNE_DEMANDE") 
+    progression: Optional[str] = Field(default="EN_ATTENTE_VALIDATION")
+    titres_retires: Optional[str] = Field(default="") 
 
 class DemandeTitre(SQLModel, table=True):
     __tablename__ = "demandes_titres"
