@@ -225,6 +225,23 @@ def calculer_age_depuis_bdd(date_naiss_str: str) -> int:
         return today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
     except Exception:
         return 0
+
+@router.get("/verifier-apprenant/{im_apprenant}")
+def verifier_eligibilite_apprenant(im_apprenant: str, db: Session = Depends(get_db_session)):
+    im_propre = im_apprenant.strip().upper()
+    candidat = db.exec(select(Apprenant).where(Apprenant.im_apprenant == im_propre)).first()
+    if not candidat:
+        return {"existe": False}
+
+    age = calculer_age_depuis_bdd(candidat.date_naiss)
+    return {
+        "existe": True,
+        "nom_apprenant": candidat.nom_apprenant,
+        "prenom_apprenant": candidat.prenom_apprenant,
+        "age": age,
+        "est_majeur": age >= 18,
+        "titres_retires": getattr(candidat, "titres_retires", "") or ""
+    }
     
 @router.post("/register-apprenant", status_code=status.HTTP_201_CREATED)
 def inscrire_apprenant(data: ApprenantRegisterIn, db: Session = Depends(get_db_session)):
