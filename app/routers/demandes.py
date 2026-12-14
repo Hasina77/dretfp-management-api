@@ -63,12 +63,22 @@ def lister_toutes_les_demandes_de_titres(db: Session = Depends(get_db_session)):
         except Exception:
             pass
 
+        cins_par_im = {}
+        try:
+            rows_comptes = db.execute(text("SELECT im_apprenant, cin FROM comptes_apprenants")).all()
+            for r_c in rows_comptes:
+                if r_c[0] and r_c[1]:
+                    cins_par_im[str(r_c[0]).strip().upper()] = str(r_c[1]).strip()
+        except Exception:
+            pass
+
         liste_finale = []
         for row in resultat:
             d_dict = dict(row)
             im_courant = str(d_dict.get("im_apprenant") or "").strip().upper()
             session_val = d_dict.get("session") or sessions_par_im.get(im_courant) or 2026
             d_dict["session"] = session_val
+            d_dict["cin"] = cins_par_im.get(im_courant) or None
             liste_finale.append(d_dict)
 
         return liste_finale
@@ -80,7 +90,7 @@ def lister_toutes_les_demandes_de_titres(db: Session = Depends(get_db_session)):
 @router.post("/creer", status_code=status.HTTP_201_CREATED)
 def creer_nouvelle_demande_administrative(demande_in: DemandeCreate, db: Session = Depends(get_db_session)):
     
-    im_propre = str(demande_in.im_apprenant).strip()
+    im_propre = str(demande_in.im_apprenant).strip().upper()
     type_propre = str(demande_in.type_document).strip().upper()
     nom_propre = str(demande_in.nom_complet).strip().upper()
     centre_propre = str(demande_in.centre_examen).strip().upper() if demande_in.centre_examen else "CENTRE REGIONAL"
@@ -97,20 +107,29 @@ def creer_nouvelle_demande_administrative(demande_in: DemandeCreate, db: Session
     except HTTPException:
         raise
     except Exception as e:
-        print(f"⚠️ Alerte anti-doublon ignorée (Table en cours de migration) : {e}")
+        print(f"⚠️ Alerte anti-doublon ignorée : {e}")
+
+    apprenant_concerne = None
+    session_app = 2026
+    try:
+        apprenant_concerne = db.exec(select(Apprenant).where(Apprenant.im_apprenant == im_propre)).first()
+        if apprenant_concerne and getattr(apprenant_concerne, "session", None):
+            session_app = int(apprenant_concerne.session)
+    except Exception:
+        pass
 
     try:
         inspect_query = text("DESCRIBE demandes_titres")
         resultats_les_colonnes = db.execute(inspect_query).all()
-        
         colonnes_reelles = [str(row[0]).lower().strip() for row in resultats_les_colonnes]
         
         toutes_les_valeurs = {
             "im_apprenant": im_propre,
             "nom_complet": nom_propre,
+            "session": session_app,
             "type_document": type_propre,
             "centre_examen": centre_propre,
-            "statut": str(demande_in.statut).strip().upper() if hasattr(demande_in, 'statut') and demande_in.statut else "EN_TRAITEMENT",
+            "statut": "RECU",
             "date_depot": datetime.now().strftime("%d/%m/%Y")
         }
         colonnes_finales = [c for c in toutes_les_valeurs.keys() if c.lower().strip() in colonnes_reelles]
@@ -126,17 +145,15 @@ def creer_nouvelle_demande_administrative(demande_in: DemandeCreate, db: Session
         
         db.execute(requete_brute, params_execution)
         
-        try:
-            statement_apprenant = select(Apprenant).where(Apprenant.im_apprenant == im_propre)
-            apprenant_concerne = db.exec(statement_apprenant).first()
-            if apprenant_concerne:
-                apprenant_concerne.progression = "EN_COURS"
+        if apprenant_concerne:
+            try:
+                apprenant_concerne.progression = "EN_ATTENTE"
                 db.add(apprenant_concerne)
-        except Exception as app_err:
-            print(f"⚠️ Ignoré : Mise à jour progression apprenant : {app_err}")
+            except Exception as app_err:
+                print(f"⚠️ Ignoré : Mise à jour progression apprenant : {app_err}")
 
         db.commit()
-        return {"status": "success", "message": "Demande enregistrée avec succès dans MySQL !"}
+        return {"status": "success", "message": "Demande enregistrée dans la Liste des Demandes !"}
         
     except Exception as e:
         db.rollback()
@@ -145,7 +162,7 @@ def creer_nouvelle_demande_administrative(demande_in: DemandeCreate, db: Session
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erreur d'écriture BDD : {str(e)}"
         )
-     
+    
 @router.put("/envoyer-au-traitement/{id_demande}", status_code=status.HTTP_200_OK)
 def envoyer_au_traitement_regional(id_demande: int, db: Session = Depends(get_db_session)):
     demande = db.get(DemandeTitre, id_demande)
@@ -170,7 +187,6 @@ def finaliser_signature_titre(id_demande: int, db: Session = Depends(get_db_sess
     db.commit()
     db.refresh(demande)
     return {"status": "success", "message": "Document officiellement imprimé et validé !"}
-
 
 
 @router.delete("/supprimer/{id_demande}", status_code=status.HTTP_200_OK)
@@ -586,4 +602,12 @@ def changer_statut_exclusif_diplome(
         )
 
 
+@router.delete("/supprimer/{id_demande}", status_code=status.HTTP_200_OK)
+def supprimer_demande_titre(id_demande: int, db: Session = Depends(get_db_session)):
+    verif = db.execute(text("SELECT id_demande FROM demandes_titres WHERE id_demande = :id_dem"), {"id_dem": id_demande}).first()
+    if not verif:
+        raise HTTPException(status_code=404, detail="Demande introuvable.")
+    db.execute(text("DELETE FROM demandes_titres WHERE id_demande = :id_dem"), {"id_dem": id_demande})
+    db.commit()
+    return {"status": "success", "message": "Demande supprimée avec succès."}
 
